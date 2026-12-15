@@ -35,9 +35,9 @@ export function createTheater({ vaultDir }) {
   function readMeta() {
     try {
       const j = JSON.parse(fs.readFileSync(metaFile(), "utf8"));
-      return { favs: j.favs ?? {}, seconds: j.seconds ?? {}, playlists: Array.isArray(j.playlists) ? j.playlists : [], folders: Array.isArray(j.folders) ? j.folders.filter((f) => f && typeof f.path === "string") : [], collections: Array.isArray(j.collections) ? j.collections : [], from: j.from && typeof j.from === "object" ? j.from : {}, links: Array.isArray(j.links) ? j.links.filter((l) => l && typeof l.yt === "string") : [] };
+      return { favs: j.favs ?? {}, seconds: j.seconds ?? {}, playlists: Array.isArray(j.playlists) ? j.playlists : [], folders: Array.isArray(j.folders) ? j.folders.filter((f) => f && typeof f.path === "string") : [], collections: Array.isArray(j.collections) ? j.collections : [], from: j.from && typeof j.from === "object" ? j.from : {}, links: Array.isArray(j.links) ? j.links.filter((l) => l && typeof l.yt === "string") : [], kidShelves: Array.isArray(j.kidShelves) ? j.kidShelves.map(String) : [] };
     } catch {
-      return { favs: {}, seconds: {}, playlists: [], folders: [], collections: [], from: {}, links: [] };
+      return { favs: {}, seconds: {}, playlists: [], folders: [], collections: [], from: {}, links: [], kidShelves: [] };
     }
   }
 
@@ -161,7 +161,7 @@ export function createTheater({ vaultDir }) {
     }
     out.sort((a, b) => b.mtime - a.mtime);
     shelves.sort((a, b) => (a === "From devices") - (b === "From devices") || a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
-    return { root: root(), shelves: [...shelves, ...watchedShelves.filter((s) => !shelves.includes(s))], videos: out, playlists: m.playlists, folders: m.folders, collections: m.collections, from: m.from, scanning };
+    return { root: root(), shelves: [...shelves, ...watchedShelves.filter((s) => !shelves.includes(s))], videos: out, playlists: m.playlists, folders: m.folders, collections: m.collections, from: m.from, kidShelves: m.kidShelves, scanning };
   }
 
   // What's in each watched folder, read without holding the server up (a network share can take seconds).
@@ -217,10 +217,32 @@ export function createTheater({ vaultDir }) {
     });
   }
 
-  function mkShelf(name, device) {
+  /** Which things were made in toddler mode (for server/kidGuard.mjs). */
+  function kidOwn() {
+    const m = readMeta();
+    const shelf = (name) => m.kidShelves.includes(String(name ?? ""));
+    const inside = (p) => {
+      const rel = path.relative(root(), path.resolve(String(p || "")));
+      return Boolean(p) && !rel.startsWith("..") && !path.isAbsolute(rel) && shelf(rel.split(path.sep)[0]);
+    };
+    return { shelf, path: inside, playlist: (id) => m.playlists.some((x) => x.id === id && x.kids), link: (id) => m.links.some((x) => x.id === id && shelf(x.shelf)) };
+  }
+
+  /** A shelf; `kids` marks it as made in toddler mode (🧸), so what a child makes stays apart from the grown-ups' shelves. */
+  function mkShelf(name, device, kids) {
+    // from toddler mode, a shelf that's already a grown-up's is never taken over by naming it
+    if (kids === true && fs.existsSync(path.join(root(), safe(name, "New shelf"))) && !readMeta().kidShelves.includes(safe(name, "New shelf")))
+      throw fail(409, "There's a shelf with that name already; choose another.");
     const dir = path.join(root(), safe(name, "New shelf"));
     fs.mkdirSync(dir, { recursive: true });
     noteFrom(path.basename(dir), device);
+    if (kids === true) {
+      const m = readMeta();
+      if (!m.kidShelves.includes(path.basename(dir))) {
+        m.kidShelves.push(path.basename(dir));
+        writeMeta(m);
+      }
+    }
     return path.basename(dir);
   }
 
@@ -279,6 +301,21 @@ export function createTheater({ vaultDir }) {
     return { shelf: to || path.basename(target), folder: to ? path.basename(target) : "" };
   }
 
+  /** Rename a folder. Windows won't while something has a file in it open (a video playing, a thumbnail being made), so
+   *  it's tried again for a moment, and when it still can't, the reason is said plainly. */
+  function renameDir(from, target) {
+    for (let i = 0; ; i++) {
+      try {
+        fs.renameSync(from, target);
+        return;
+      } catch (e) {
+        if (!["EPERM", "EBUSY", "EACCES"].includes(e?.code)) throw e;
+        if (i >= 6) throw fail(409, "Something is using that folder right now (a video playing from it, or a picture being made). Stop it, or wait a moment, and try again.");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      }
+    }
+  }
+
   /** A show or season folder on a vault shelf, renamed where it is (collections and where it came from follow). */
   function renameFolder(shelf, rel, name) {
     if (!rel) return renameShelf(shelf, name);
@@ -289,7 +326,7 @@ export function createTheater({ vaultDir }) {
     const target = path.join(path.dirname(from), n);
     if (target === from) return { folder: rel };
     if (fs.existsSync(target) && target.toLowerCase() !== from.toLowerCase()) throw fail(409, `There's a folder called ${n} there already.`);
-    fs.renameSync(from, target);
+    renameDir(from, target);
     const parent = rel.split("/").slice(0, -1).join("/");
     const nrel = parent ? `${parent}/${n}` : n;
     const m = readMeta();
@@ -312,10 +349,11 @@ export function createTheater({ vaultDir }) {
     const target = path.join(root(), n);
     if (target === from) return { shelf: n };
     if (fs.existsSync(target) && target.toLowerCase() !== from.toLowerCase()) throw fail(409, `There's a shelf called ${n} already; add this one to it instead.`);
-    fs.renameSync(from, target);
+    renameDir(from, target);
     const m = readMeta();
     rekey(m, shelf, n);
     for (const l of m.links) if (l.shelf === shelf) l.shelf = n;
+    m.kidShelves = m.kidShelves.map((k) => (k === shelf ? n : k));
     for (const k of Object.keys(m.from))
       if (k === shelf || k.startsWith(`${shelf}/`)) {
         m.from[n + k.slice(shelf.length)] = m.from[k];
@@ -435,14 +473,14 @@ export function createTheater({ vaultDir }) {
 
   /** Playlists: a name and videos in order (by id, which stays the same through a rename or a move). Kept with the
    *  favourites, so every device has the same ones. A video that's gone simply isn't shown. */
-  function savePlaylist({ id, name, items }) {
+  function savePlaylist({ id, name, items, kids }) {
     const m = readMeta();
     const clean = String(name ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
     const list = (Array.isArray(items) ? items : []).map(String).filter((x) => /^[a-z0-9]{1,14}-[a-z0-9]{1,10}$/.test(x)).slice(0, 2000);
     const at = m.playlists.findIndex((p) => p.id === id);
     if (at < 0) {
       if (!clean) throw fail(400, "A playlist needs a name.");
-      const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: clean, items: [...new Set(list)], made: Date.now() };
+      const p = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: clean, items: [...new Set(list)], made: Date.now(), ...(kids === true ? { kids: true } : {}) };
       m.playlists.push(p);
       writeMeta(m);
       return p;
@@ -567,5 +605,7 @@ export function createTheater({ vaultDir }) {
     return target;
   }
 
-  return { root, list, folders, addFolder, addLink, dropLink, dropFolder, addToShelf, renameShelf, renameFolder, saveCollection, dropCollection, have, mkShelf, uploadState, uploadPiece, uploadWhole, dropUpload, sweep, thumbFile, setThumb, setFav, owns, moveTo, savePlaylist, dropPlaylist };
+  /** Where a shelf (or a show folder on it) is on disk. */
+  const where = (shelf, rel = "") => placeOf(String(shelf || ""), rel);
+  return { where, root, list, folders, addFolder, addLink, dropLink, dropFolder, addToShelf, renameShelf, renameFolder, saveCollection, dropCollection, have, kidOwn, mkShelf, uploadState, uploadPiece, uploadWhole, dropUpload, sweep, thumbFile, setThumb, setFav, owns, moveTo, savePlaylist, dropPlaylist };
 }

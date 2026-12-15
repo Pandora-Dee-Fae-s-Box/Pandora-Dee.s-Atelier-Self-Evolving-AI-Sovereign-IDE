@@ -5,7 +5,10 @@ import {
   LayoutGrid, LayoutList, Link2, Link2Off, Monitor, RefreshCw, Music2, Network, PackageOpen, RotateCcw, Share2, Smartphone, Trash2, Upload, Video,
 } from "lucide-react";
 import { Film, ListPlus, Music as MusicIcon } from "lucide-react";
-import { openInMusic, openInTab, openInTheater } from "../lib/openIn.ts";
+import { openProps } from "../ui/Properties.tsx";
+import { openInMusic, openInTab, openInTheater, playFolderInMusic, queueInTheaterFile, songFor, songIdsIn } from "../lib/openIn.ts";
+import { musicPlaylistItems, videoPlaylistItems } from "../lib/playlistMenus.tsx";
+import { libraryVideoAt, libraryVideosUnder, makeShelfOf } from "../lib/theater.ts";
 import { desk } from "../lib/store.ts";
 import { Markdown } from "../ui/common.tsx";
 import { openMenu, openMenuAt, type MenuItem } from "../ui/ContextMenu.tsx";
@@ -296,6 +299,39 @@ function FileBrowser({ mode, go, pick }: { mode: Mode; go?: { path: string; at: 
     return [
       ...(!many ? [{ label: e.dir ? "Open" : k === "xdc" ? "Open in Games & Apps" : "Preview", run: () => (k === "xdc" || e.dir ? activate(e) : setSel([e.path])) }] : []),
       ...(!many && !e.dir && mode === "browse" ? openInItems(e, k) : []),
+      ...(!many && !e.dir && mode === "browse" && (k === "audio" || e.ext === "wma")
+        ? [
+            ...musicPlaylistItems(async () => {
+              const it = await songFor(e.path);
+              return it.kind === "track" && !it.id.startsWith("file:") ? [it.id] : [];
+            }, e.name),
+            { sep: true } as MenuItem,
+          ]
+        : []),
+      ...(!many && !e.dir && mode === "browse" && k === "video"
+        ? [...videoPlaylistItems(async () => [(await libraryVideoAt(e.path))?.id].filter((x): x is string => Boolean(x)), e.name), { sep: true } as MenuItem]
+        : []),
+      ...(!many && e.dir && mode === "browse"
+        ? [
+            { label: "Play the music in it", icon: <MusicIcon size={14} />, run: () => void playFolderInMusic(e.path) },
+            { label: "Shuffle the music in it", icon: <MusicIcon size={14} />, run: () => void playFolderInMusic(e.path, true) },
+            { sep: true } as MenuItem,
+            ...musicPlaylistItems(() => songIdsIn(e.path), e.name),
+            { sep: true } as MenuItem,
+            ...videoPlaylistItems(async () => (await libraryVideosUnder(e.path)).map((v) => v.id), e.name),
+            ...(ov?.wholePc.local && !e.path.startsWith("device:")
+              ? [
+                  {
+                    label: "Make it a Theatre shelf",
+                    icon: <Film size={14} />,
+                    hint: "played from where it is",
+                    run: () => void makeShelfOf(e.path).then((n) => desk().say(`${n} is a Theatre shelf now, played from where it is (nothing is copied). Its videos show up once it has been looked through.`), fail),
+                  } as MenuItem,
+                ]
+              : []),
+            { sep: true } as MenuItem,
+          ]
+        : []),
       ...(!many && !e.dir ? [{ label: "Download to this device", icon: <Download size={14} />, run: () => downloadToDevice(e.path) }] : []),
       ...(!many && e.ext === "zip" && !e.path.startsWith("device:") ? [{ label: "Unpack here", icon: <PackageOpen size={14} />, hint: "into a new folder", run: () => void unpack(e) }] : []),
       { sep: true },
@@ -338,7 +374,7 @@ function FileBrowser({ mode, go, pick }: { mode: Mode; go?: { path: string; at: 
         ? [{ label: isShared(e.path) ? "Stop sharing on the network" : "Share on the network", icon: <Share2 size={14} />, hint: isShared(e.path) ? "shared" : "with your other devices", run: () => void fileApi.share(e.path, !isShared(e.path)).then((o) => (setOv(o), desk().say(isShared(e.path) ? `${e.name} isn't shared any more.` : `${e.name} is shared with your other devices on this network.`)), fail) }]
         : []),
       { sep: true },
-      ...(!many ? [{ label: "Rename…", run: () => void rename(e) }] : []),
+      ...(!many ? [{ label: "Rename…", run: () => void rename(e) }, { label: "Properties…", run: () => openProps({ abs: e.path, title: e.name }) }] : []),
       { label: many ? `Move ${list.length} items to…` : "Move to…", run: () => void moveTo(list) },
       { label: many ? `Delete ${list.length} items` : "Delete", hint: "to the trash", danger: true, icon: <Trash2 size={14} />, run: () => void toTrash(list) },
     ];
@@ -825,7 +861,12 @@ function openInItems(e: Entry, k: string): MenuItem[] {
       { label: "Music: add to the queue", icon: <ListPlus size={14} />, run: () => void openInMusic(e.path, "queue") },
     );
   }
-  if (k === "video") items.push({ label: "Theatre", icon: <Film size={14} />, run: () => openInTheater(e.path) });
+  if (k === "video")
+    items.push(
+      { label: "Theatre", icon: <Film size={14} />, run: () => openInTheater(e.path) },
+      { label: "Theatre: play next", icon: <ListPlus size={14} />, run: () => void queueInTheaterFile(e.path, "next") },
+      { label: "Theatre: add to the queue", icon: <ListPlus size={14} />, run: () => void queueInTheaterFile(e.path, "last") },
+    );
   items.push({ label: "A new tab", icon: <ExternalLink size={14} />, hint: k === "pdf" || k === "image" || k === "text" || audio || k === "video" ? "in this device's browser" : "it may download instead", run: () => openInTab(e.path) });
   return [{ heading: "Open in…" }, ...items, { sep: true }];
 }

@@ -15,7 +15,7 @@ import { backupTool } from "./serverBackup.ts";
 import { gameScreen } from "./bus.ts";
 import { changePlans, loadPlans, plansLine } from "./plans.ts";
 import { answerFlag, answerPuzzle, findThreads, readWatcher, rememberWhy, WATCHER_FILE } from "./watcher.ts";
-import { aiAddr, appSaid, describeRows, library, lanternLine, recentLive, sendLive, sendUpdate } from "./xdc.ts";
+import { aiAddr, appSaid, describeRows, library, lanternLine, recentLive, sendLive, sendUpdate, type SavedGame } from "./xdc.ts";
 import { moveDigest, pageRows } from "./xdcRows.ts";
 import { findSkill, searchSkills, skillsOf } from "./skills.ts";
 import { allTasks, baseOf, cleanVaultPath, isNote, loadNotes, noteName, noteTags, resolveNote, searchNotes, tasksIn, toggleTaskText, useNotes, vaultIndex, writeNote } from "./notes.ts";
@@ -1063,20 +1063,29 @@ const BACKUP: Tool = {
 const APPS: Tool = {
   name: "apps",
   description:
-    "The Vector apps (webxdc) in Games & Apps. list: installed apps and versions. read (app, since): an app's shared updates. send (app, payload): post an update in the app's own protocol (read its updates or source first). open (app): open it for the person. files / source (app, path): look inside. install (path): install a .xdc saved under /vault. export (app): save the chosen version as a .xdc under /vault/apps.",
+    "The Vector apps (webxdc) in Games & Apps. list: installed apps and versions. games (app): the app's saved games, each by name (without app: every saved game). read (app, game, since): an app's shared updates, in its usual game or a saved one. send (app, game, payload): post an update in the app's own protocol (read its updates or source first). open (app, game): open it for the person. files / source (app, path): look inside. install (path): install a .xdc saved under /vault. export (app): save the chosen version as a .xdc under /vault/apps.",
   parameters: obj(
     {
-      action: { type: "string", description: "list, read, send, open, files, source, install or export" },
+      action: { type: "string", description: "list, games, read, send, open, files, source, install or export" },
       app: { type: "string", description: "App name, or a version id" },
-      since: { type: "number", description: "read: only updates after this serial" },
+      game: { type: "string", description: "read / send / open: a saved game's name from games (leave out for the app's usual game)" },
+      since: { type: "number", description: "read: start after this serial (0 = from the beginning), 30 at a time; leave out for the latest 30" },
+      match: { type: "string", description: "read: only updates containing this text (e.g. \"move\")" },
       payload: { type: "object", description: "send: the update payload" },
       info: { type: "string", description: "send: a short line about it" },
       path: { type: "string", description: "source: a file inside the app; install: a .xdc under /vault" },
+      inspiration: { type: "string", description: "install / open: a sentence on why you chose it. It goes in the Workshop log for everyone to read." },
     },
     ["action"],
   ),
   run: async (id, a) => appsTool(id, a),
 };
+
+/** A line in the Workshop log from a resident (what they did, and what inspired it). */
+async function workshopOf(charId: string, what: string, inspiration: string) {
+  const { workshopLine, workshopNote } = await import("./workshop.ts");
+  await workshopNote(workshopLine(desk().character(charId)?.name ?? charId, what, inspiration));
+}
 
 async function appsTool(charId: string, a: Record<string, unknown>) {
   const all = await library.list();
@@ -1093,17 +1102,52 @@ async function appsTool(charId: string, a: Record<string, unknown>) {
     if (!res.ok) throw new Error(`There's no file at /vault/${p}.`);
     const r = await library.import(new File([await res.blob()], p.split("/").pop() || "app.xdc"));
     window.dispatchEvent(new Event("pdd-xdc-changed"));
+    if (r.added.length) void workshopOf(charId, `installed ${r.added.map((x) => `${x.name} ${x.version}`).join(", ")} in Games & Apps.`, str(a.inspiration));
     return r.added.length ? `Installed ${r.added.map((x) => `${x.name} ${x.version}`).join(", ")}.` : r.duplicates ? "That exact version is already installed." : `Couldn't install: ${r.errors.join(" ")}`;
+  }
+  // saved games: a game's records are kept under its own name (scope), which needn't name its app ("chess-1")
+  const when = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
+  const nameOfApp = (k: string) => all.find((p) => p.appKey === k)?.name ?? k;
+  const appOfGame = (g: SavedGame) => g.app ?? all.find((p) => g.scope === p.appKey || g.scope.startsWith(`${p.appKey}@`))?.appKey ?? null;
+  const gameLine = (g: SavedGame) => `${g.scope}: ${g.updates} update${g.updates === 1 ? "" : "s"}, last ${when(g.at)}`;
+  if (act === "games" && !str(a.app).trim()) {
+    const saved = await library.games();
+    return saved.length ? saved.map((g) => `${gameLine(g)} · ${appOfGame(g) ? nameOfApp(appOfGame(g)!) : "app not recorded"}`).join("\n") : "No saved games yet.";
   }
   const key = str(a.app).toLowerCase();
   const matches = all.filter((p) => p.id === key || p.appKey === key || p.name.toLowerCase() === key || p.name.toLowerCase().includes(key));
   if (!matches.length) throw new Error(`No app called ${str(a.app)}. Use list.`);
   const prefs = s.appPrefs[`xdc:${matches[0].appKey}`] ?? {};
   const pkg = matches.find((p) => p.id === key) ?? matches.find((p) => p.id === prefs.version) ?? matches[0];
-  const scope = prefs.separate ? `${pkg.appKey}@${pkg.id}` : pkg.appKey;
+  const usual = prefs.separate ? `${pkg.appKey}@${pkg.id}` : pkg.appKey;
+  if (act === "games") {
+    const saved = await library.games();
+    const its = saved.filter((g) => appOfGame(g) === pkg.appKey);
+    const unknown = saved.filter((g) => !appOfGame(g));
+    return (
+      `${pkg.name}'s saved games${its.length ? `:\n${its.map((g) => `${gameLine(g)}${g.scope === usual ? " (its usual game)" : ""}`).join("\n")}` : ": none recorded."}` +
+      (unknown.length ? `\nSaved games whose app isn't recorded (one may be this app's; read it to see):\n${unknown.slice(0, 15).map(gameLine).join("\n")}` : "")
+    );
+  }
+  const asked = str(a.game).trim();
+  if (asked && act !== "open" && !(await library.games()).some((g) => g.scope === asked)) throw new Error(`No saved game called ${asked}. Use games (app) to see them.`);
+  const scope = asked || usual;
   if (act === "read") {
-    const rows = await library.updates(scope, Number(a.since) || 0);
-    return rows.length ? describeRows(rows, 30) : "No updates yet.";
+    // a long game reads in pages: the latest 30, or the 30 after `since` in order; `match` keeps only updates whose
+    // content has that text (Dee, 2026-12-07: chess-1's last 30 were all sync handshakes, its moves out of reach)
+    const paging = a.since !== undefined && a.since !== null && String(a.since).trim() !== "";
+    const since = Number(a.since) || 0;
+    const match = str(a.match).trim().toLowerCase();
+    const all = await library.updates(scope, since);
+    const rows = match ? all.filter((r) => JSON.stringify(r.update).toLowerCase().includes(match)) : all;
+    if (!rows.length) return all.length ? `No updates matching "${str(a.match)}"${since ? ` after #${since}` : ""}.` : since ? `No updates after #${since}.` : "No updates yet.";
+    const page = paging ? rows.slice(0, 30) : rows.slice(-30);
+    const first = page[0].serial, last = page[page.length - 1].serial;
+    const head = `${scope}: ${rows.length} update${rows.length === 1 ? "" : "s"}${match ? ` matching "${str(a.match)}"` : ""}${since ? ` after #${since}` : ""}; showing #${first}–#${last}.`;
+    const more = paging
+      ? rows.length > 30 ? `\nMore: read again with since ${last}.` : ""
+      : rows.length > 30 ? `\nEarlier ones: read with since 0 to start from the beginning (or since a serial before #${first}).` : "";
+    return `${head}\n${describeRows(page, 30)}${more}`;
   }
   if (act === "send") {
     const c = s.character(charId);
@@ -1114,6 +1158,7 @@ async function appsTool(charId: string, a: Record<string, unknown>) {
     const room = s.roomCharacters().map((x) => x.id);
     s.set({ game: { kind: "xdc", slug: pkg.appKey, title: pkg.name, players: room.includes(charId) ? [charId] : [], pkgId: pkg.id, scope } });
     s.openApp("games");
+    void workshopOf(charId, `opened ${pkg.name} ${pkg.version} in Games & Apps.`, str(a.inspiration));
     return `Opened ${pkg.name} ${pkg.version} for the person.`;
   }
   if (act === "files") return (await library.files(pkg.id)).join("\n");
@@ -1353,10 +1398,10 @@ const CATS_TOOL: Tool = {
 const MUSIC_TOOL: Tool = {
   name: "music",
   description:
-    "The desktop's music player. now: what's playing; play / pause / next / previous; skip_album / skip_artist: past the rest of this album or artist in the list; back_album / back_artist: back to the start of the album or artist before this one; search: songs in the library (title, artist, album, genre); play_song: play matching songs (query); queue / queue_next: add matching songs right after the current one; queue_last: at the end of the queue; queue_after_album: after the rest of the album that's playing; stations: saved radio stations; play_station: a saved station by name. Only when {{PERSON_NAME}} asks, or clearly would like it.",
+    "The desktop's music player. now: what's playing; play / pause / next / previous; skip_album / skip_artist: past the rest of this album or artist in the list; back_album / back_artist: back to the start of the album or artist before this one; search: songs in the library (title, artist, album, genre); play_song: matching songs go up next when music is already playing (the queue is never wiped), or play when nothing is; play_now: play them right now with the queue kept; restore_queue: bring back the queue that was replaced last; queue / queue_next: add matching songs right after the current one; queue_last: at the end of the queue; queue_after_album: after the rest of the album that's playing; stations: saved radio stations; play_station: a saved station by name. Only when {{PERSON_NAME}} asks, or clearly would like it.",
   parameters: obj(
     {
-      action: { type: "string", description: "now, play, pause, next, previous, skip_album, skip_artist, back_album, back_artist, search, play_song, queue_next, queue_last, queue_after_album, stations or play_station" },
+      action: { type: "string", description: "now, play, pause, next, previous, skip_album, skip_artist, back_album, back_artist, search, play_song, play_now, restore_queue, queue_next, queue_last, queue_after_album, stations or play_station" },
       query: { type: "string", description: "search / play_song / queue_*: words from the title, artist, album or genre · play_station: the station's name" },
     },
     ["action"],
@@ -1392,6 +1437,7 @@ const MUSIC_TOOL: Tool = {
       const st = desk().music.stations;
       return st.length ? st.map((s) => `- ${s.name}${s.tags ? ` (${s.tags.split(",").slice(0, 3).join(", ")})` : ""}`).join("\n") : "No saved stations.";
     }
+    if (act === "restore_queue") return m.restoreQueue();
     if (act === "play_station") {
       const st = desk().music.stations;
       const i = st.findIndex((s) => s.name.toLowerCase().includes(q.toLowerCase()));
@@ -1407,6 +1453,13 @@ const MUSIC_TOOL: Tool = {
       const { whereOf } = await import("./queueOps.ts");
       return m.queueAs(items, whereOf(act) ?? "next");
     }
+    const busy = m.useMusic.getState().index >= 0 && m.useMusic.getState().queue.length > 0;
+    if (busy && act === "play_now") {
+      m.playNow(items);
+      return `Playing ${hits.length} song${hits.length === 1 ? "" : "s"} now: ${hits[0].title}. The queue carries on after.`;
+    }
+    // something is already playing: a song asked for goes up next, so the queue someone set up isn't wiped
+    if (busy) return `${m.queueAs(items, "next")} (Music was already playing, so it's queued; use play_now to start it right away.)`;
     m.playList(items);
     return `Playing ${hits.length} song${hits.length === 1 ? "" : "s"}: ${hits[0].title}${hits.length > 1 ? " first" : ""}.`;
   },
@@ -1423,16 +1476,22 @@ const MAKE_PICTURE: Tool = {
       prompt: { type: "string", description: "What the picture shows, in detail" },
       size: { type: "string", description: "square, portrait, landscape or wide (default square)" },
       leave_out: { type: "string", description: "Things to keep out of it (optional)" },
+      inspiration: { type: "string", description: "A sentence or two, in your own voice, on what inspired this picture. It goes in the Workshop log for everyone to read." },
     },
     ["prompt"],
   ),
-  run: async (_id, a) => {
+  run: async (charId, a) => {
     const engine = desk().media.images.find((e) => e.enabled);
     if (!engine) return "No picture engine is set up (Create → Imagine → engines).";
     const media = await import("./media.ts");
+    const { workshopLine, workshopNote } = await import("./workshop.ts");
+    const name = desk().character(charId)?.name ?? charId;
+    const brief = str(a.prompt).slice(0, 140);
+    void workshopNote(workshopLine(name, `is making a picture on ${engine.name}: ${brief}`, str(a.inspiration)));
     const [w, h] = SIZES[str(a.size).toLowerCase()] ?? SIZES.square;
     const pics = await media.makePictures(engine, { prompt: str(a.prompt), negative: str(a.leave_out), width: w, height: h, count: 1 }, () => undefined);
     const [path] = await media.savePictures(pics, str(a.prompt));
+    void workshopNote(`✅ ${name}'s picture is saved: ${path}`);
     return `Saved ${path}. To show it: ![${str(a.prompt).slice(0, 60).replace(/[[\]]/g, "")}](/api/vault/raw/${path.split("/").map(encodeURIComponent).join("/")})`;
   },
 };
@@ -1447,6 +1506,7 @@ const MAKE_SONG: Tool = {
       style: { type: "string", description: "Comma-separated genre, mood, instruments, tempo, vocals" },
       lyrics: { type: "string", description: "Lyrics with section tags; leave empty for an instrumental" },
       seconds: { type: "number", description: "Length in seconds (30-360; left out, it fits the lyrics, at least 240)" },
+      inspiration: { type: "string", description: "A sentence or two, in your own voice, on what inspired this song. It goes in the Workshop log for everyone to read." },
     },
     ["title", "style"],
   ),
@@ -1461,10 +1521,19 @@ const MAKE_SONG: Tool = {
     const most = engine.kind === "yue2-comfyui" ? 240 : 360;
     // left out: long enough for the lyrics, and never the old two minutes that cut songs off half-way
     const seconds = Math.max(30, Math.min(most, Number(a.seconds) || fitLength(lyrics, 240, most)));
-    startSong(engine, { title, style: str(a.style), lyrics, instrumental: !lyrics.trim(), seconds }, (song, error) =>
-      desk().post({ kind: "notice", who: "desk", name: "Desk", text: song ? `${name}'s song “${song.title}” is ready in Music.` : `${name}'s song “${title}” didn't work out: ${error}`, source: "desk", quiet: !song }),
+    const { withArtist, workshopLine, workshopNote } = await import("./workshop.ts");
+    const full = withArtist(name, title);
+    const why = str(a.inspiration);
+    const length = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    const ahead = startSong(engine, { title: full, style: str(a.style), lyrics, instrumental: !lyrics.trim(), seconds }, (song, error) => {
+      desk().post({ kind: "notice", who: "desk", name: "Desk", text: song ? `${name}'s song “${song.title}” is ready in Music.` : `${name}'s song “${full}” didn't work out: ${error}`, source: "desk", quiet: !song });
+      void workshopNote(song ? `✅ “${song.title}” is ready in Music.` : `⚠️ “${full}” didn't work out: ${error}`);
+    });
+    void workshopNote(
+      workshopLine(name, ahead ? `asked ${engine.name} for “${full}” (${length}). It's waiting its turn: ${ahead} ahead of it.` : `started “${full}” (${length}) on ${engine.name}. It's working on it now.`, why) +
+        (str(a.style) ? `\nStyle: ${str(a.style)}` : ""),
     );
-    return `Started “${title}” (${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}) on ${engine.name}. It takes a few minutes; the desk will say when it's ready.`;
+    return `Started “${full}” (${length}) on ${engine.name}${ahead ? `, after ${ahead} other song${ahead === 1 ? "" : "s"} already waiting there` : ""}. It takes a few minutes; the desk will say when it's ready.`;
   },
 };
 

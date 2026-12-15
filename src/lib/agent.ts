@@ -34,10 +34,11 @@ import { loadPlans, plansLine } from "./plans.ts";
 import { findThreads, maybePuzzle, nextFlag, passOver, readWatcher, watcherLine, WATCHER_FILE } from "./watcher.ts";
 import type { Role } from "./flood.ts";
 import { currentChat } from "./chats.ts";
+import { roomName } from "./rooms.ts";
 import { compact, shouldCompact } from "./context.ts";
 import { fitTurns, isCtxError, learnLimit, learnedLimit, sizeOf } from "./ctxfit.ts";
 import { missedNote, missedTool } from "./missedTool.ts";
-import { ACT_NOTE, CLAIM_NOTE, MOVE_NOTE, SAY_NOTE, claimsMove, claimsTool, claimsWorld, saidNothing, stripRecords, toldNote } from "./deskRecord.ts";
+import { ACT_NOTE, CLAIM_NOTE, MOVE_NOTE, SAY_NOTE, claimsMove, claimsTool, claimsWorld, saidNothing, stripRecords, toldDoing, toldNote } from "./deskRecord.ts";
 import { bookFor, bookHeader, parseScene, redactKeys, sceneText } from "./storybook.ts";
 import { allKeyValues, envFor } from "./residentKeys.ts";
 import { isLimitError, recordLimit, recordUsage } from "./meter.ts";
@@ -101,7 +102,7 @@ const shownOut = (text: string) => {
 };
 
 const UNSAID_NOTE = "[Desk note] Your answer stayed in your thinking, so nobody saw it. Say it here if you meant to.";
-const SILENT_NOTE = "[Desk note] Your tools ran, but you haven't said anything, so the room only sees the tool rows. Say a short line about what you did (no need to run them again).";
+const SILENT_NOTE ="[Desk note] Your tools ran, but you haven't said anything, so the room only sees the tool rows. Say a short line about what you did (no need to run them again).";
 const SEEN = "[Your browser tab, as it looks now]";
 const SEEN_BEFORE = "[An earlier picture of your browser tab]";
 const REST_MS = 3 * 60_000;
@@ -246,11 +247,39 @@ function kindOf(opts: TurnOpts): UsageKind {
   return opts.helper ? "helper" : "reply";
 }
 
+/** A turn for a character whose home is a host: the room's recent lines go to her host, and what she says comes back.
+ *  Her bridges (Vector, Discord) are her host's own, so here she speaks only in the room. */
+async function homeTurn(me: Character, home: { host: string; resident: string }, opts: TurnOpts): Promise<TurnResult> {
+  const s = desk();
+  // games, bridges and quiet helper turns (journal, digests) are hers at home: here she only speaks in the room
+  if (opts.game || opts.silent || opts.helper || (opts.replyTo?.source && opts.replyTo.source !== "desk")) return { text: "", ok: true };
+  const history = (opts.history ?? s.messages).filter((m) => !m.pass && !m.quiet && m.kind !== "notice" && m.text.trim());
+  const lines = history.slice(-40).map((m) => ({ me: m.who === me.id, name: m.who === me.id ? me.short : m.name, text: m.text }));
+  if (opts.instruction) lines.push({ me: false, name: "The desk", text: opts.instruction });
+  if (!lines.length || lines[lines.length - 1].me) return { text: "", ok: true };
+  setBusy(me.id, "thinking");
+  try {
+    const r = await fetch("/api/home-link/turn", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ charId: me.id, host: home.host, resident: home.resident, place: "PDA SEASIDE", room: roomName(desk().roomId), lines }) });
+    const j = (await r.json().catch(() => ({}))) as { ok?: boolean; text?: string; error?: string };
+    if (!j.ok || !j.text?.trim()) {
+      s.post({ kind: "notice", who: "desk", name: "Desk", text: `${me.short} can't answer from home right now. ${j.error || ""}`.trim(), source: "desk", error: true });
+      return { text: "", ok: false };
+    }
+    s.post({ kind: "character", who: me.id, name: me.short, text: j.text, source: "desk" });
+    return { text: j.text, ok: true };
+  } finally {
+    setBusy(me.id, null);
+  }
+}
+
 async function takeTurn(me: Character, opts: TurnOpts): Promise<TurnResult> {
   const s = desk();
   if (s.toddler) throw new Error("The AI is resting: toddler mode is on.");
   // voiced from outside (through the inbound API): they speak when they're spoken for, never on a model here
   if (me.outside) return { text: "", ok: true };
+  // her home is a host: her one loop there answers, as herself (never a copy of her here)
+  const home = s.charPrefs[me.id]?.home;
+  if (home) return homeTurn(me, home, opts);
   const room = s.roomCharacters();
   const signal = opts.signal ?? controller!.signal;
   const history = opts.history ?? s.messages;
@@ -533,7 +562,8 @@ async function takeTurn(me: Character, opts: TurnOpts): Promise<TurnResult> {
             !moveGiven && playing && g?.kind === "xdc" && step < maxSteps && tools.some((t) => t.name === "app_send_update") && !used.some((u) => u.name === "app_send_update") && claimsMove(parts.text);
           // the same in a game she plays on her own seat (an adapter's actions): a world told, not touched
           const toldAct =
-            !toldMove && !moveGiven && playing && step < maxSteps && tools.some((t) => t.name === "game_seat_act") && !used.some((u) => u.name === "game_seat_act") && (claimsWorld(parts.text) || claimsMove(parts.text));
+            // (a move sent straight to the game counts too: Jade's vote and line went in, and this still fired, 2026-12-07)
+            !toldMove && !moveGiven && playing && step < maxSteps && tools.some((t) => t.name === "game_seat_act") && !used.some((u) => u.name === "game_seat_act" || u.name === "app_send_update") && (claimsWorld(parts.text) || claimsMove(parts.text));
           if (!missed && (toldMove || toldAct)) {
             moveGiven = true;
             used.push({ name: "reply", ok: false, note: toldAct ? "told what she did, did none of it" : "told a move, sent none", out: toldAct ? ACT_NOTE : MOVE_NOTE, desk: true });
@@ -544,11 +574,22 @@ async function takeTurn(me: Character, opts: TurnOpts): Promise<TurnResult> {
             continue;
           }
           // on her seat, her words weighed against what ran (one click, then a whole chapter "completed"): her own
-          // quick-decisions model judges, once a turn, and she hears what really ran (decide.ts)
-          if (!missed && seated && !truthGiven && step < maxSteps && parts.text.trim().length > 80) {
+          // quick-decisions model judges, once a turn, and she hears what really ran (decide.ts). Outside a game too,
+          // when nothing ran this turn and her words tell of doing something (Dee, 2026-12-07: "Reading the close now…
+          // I have the close", with no read run, went unflagged because this only watched game seats).
+          // (only her own fresh claims count: see toldDoing in deskRecord.ts)
+          const saidDone = !seated && tools.length > 0 && !used.some((u) => !u.desk) && toldDoing(parts.text);
+          if (!missed && (seated || saidDone) &&!truthGiven && step < maxSteps && parts.text.trim().length > 80) {
             truthGiven = true;
-            const ran = used.filter((u) => !u.desk).map((u) => `${u.note}${u.args ? ` ${String(u.args).replace(/\s+/g, " ").slice(0, 120)}` : ""}`).slice(-12);
-            const more = await import("./decide.ts").then((d) => d.toldMoreThanRan(me.id, parts.text, ran)).catch(() => false);
+            const said = (u: { note: string; args?: unknown }) => `${u.note}${u.args ? ` ${String(u.args).replace(/\s+/g, " ").slice(0, 120)}` : ""}`;
+            const ran = used.filter((u) => !u.desk).map(said).slice(-12);
+            // what she really did in her last few replies, so recapping it isn't taken for a claim
+            const before = desk()
+              .messages.filter((m) => m.kind === "character" && m.who === me.id)
+              .slice(-4)
+              .flatMap((m) => (m.tools ?? []).filter((u) => !u.desk && u.ok !== false).map(said))
+              .slice(-12);
+            const more = await import("./decide.ts").then((d) => d.toldMoreThanRan(me.id, parts.text, ran, before)).catch(() => false);
             if (more) {
               const note = toldNote(ran);
               used.push({ name: "reply", ok: false, note: "told more than she did", out: note, desk: true });
