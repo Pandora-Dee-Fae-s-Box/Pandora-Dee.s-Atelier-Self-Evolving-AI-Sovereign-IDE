@@ -1,3 +1,4 @@
+import { startSideGrips } from "../lib/sideGrip.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { startHeartbeat } from "../lib/heartbeat.ts";
 import { startMemory, useUnloaded } from "../lib/memory.ts";
@@ -20,6 +21,7 @@ import { Classic } from "./Classic.tsx";
 import { Dock } from "./Dock.tsx";
 import { VolumeControl } from "./Volume.tsx";
 import { AskHost } from "./Ask.tsx";
+import { PropertiesHost } from "./Properties.tsx";
 import { SharedIn } from "./SharedIn.tsx";
 import { TooltipHost } from "./Tooltip.tsx";
 import { startBackupSchedule } from "../lib/serverBackup.ts";
@@ -51,6 +53,7 @@ import { startPads } from "../lib/pads.ts";
 import { startGestures } from "./gestures.ts";
 import { PadsMail } from "./PadsMail.tsx";
 import { Visualizer, VisualizerApp } from "../apps/Visualizer.tsx";
+import { LettersApp } from "../apps/Letters.tsx";
 import "../lib/musicTalk.ts";
 import { JournalApp } from "../apps/Journal.tsx";
 import { TerminalApp } from "../apps/Terminal.tsx";
@@ -82,6 +85,7 @@ const BODIES: Record<AppId, () => ReactNode> = {
   pads: () => <PadsApp />,
   luanti: () => <LuantiApp />,
   visualizer: () => <VisualizerApp />,
+  letters: () => <LettersApp />,
   create: () => <CreateApp />,
   browser: () => <BrowserApp />,
   vector: () => <VectorApp />,
@@ -163,6 +167,7 @@ export function Desktop() {
     startGestures();
     const backups = startBackupSchedule();
     startChatSync();
+    startSideGrips();
     void loadResidentKeys();
     startHeart();
     startOwnTime();
@@ -274,6 +279,7 @@ export function Desktop() {
       {drop ? <div className="drop-hint">Drop a character backup to bring them in</div> : null}
       <ContextMenuHost />
       <AskHost />
+      <PropertiesHost />
       <SharedIn />
       <PadsMail />
       <PickerHost />
@@ -298,8 +304,8 @@ function desktopMenu(load: () => void): MenuItem[] {
     { label: "Characters on the desktop", checked: s.hang.onDesktop, run: () => s.set({ hang: { ...s.hang, onDesktop: !s.hang.onDesktop } }) },
     { label: "Character wallpaper", checked: s.wallpaper, run: () => s.set({ wallpaper: !s.wallpaper }) },
     { sep: true },
-    { label: "Invite someone…", run: () => s.openApp("cast") },
-    { label: "Load a character backup…", run: load },
+    // (toddler mode leaves the characters and their files as they are)
+    ...(s.toddler ? [] : ([{ label: "Invite someone…", run: () => s.openApp("cast") }, { label: "Load a character backup…", run: load }] as MenuItem[])),
     { label: "Games & Apps", run: () => s.openApp("games") },
     { sep: true },
     { label: "Tile windows", run: () => s.arrange("tile") },
@@ -560,6 +566,7 @@ function MenuBar({ onLoad }: { onLoad: () => void }) {
           Lock the desktop
         </button>
       </Menu>
+      {s.toddler ? null : (
       <Menu id="file" label="File">
         <button onClick={act(() => desk().openApp("cast"))}>New character…</button>
         <button onClick={act(onLoad)}>Load a character backup…</button>
@@ -578,6 +585,7 @@ function MenuBar({ onLoad }: { onLoad: () => void }) {
         <div className="sep" />
         <button onClick={act(() => openSettings("backup"))}>Export or import everything…</button>
       </Menu>
+      )}
       <Menu id="edit" label="Edit">
         <button
           onClick={act(() => {
@@ -590,7 +598,7 @@ function MenuBar({ onLoad }: { onLoad: () => void }) {
         >
           Copy the conversation
         </button>
-        <button onClick={act(() => desk().clearRoom())}>Clear the conversation</button>
+        {s.toddler ? null : <button onClick={act(() => desk().clearRoom())}>Clear the conversation</button>}
         <div className="sep" />
         <button onClick={act(() => openSettings())}>Preferences…</button>
       </Menu>

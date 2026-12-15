@@ -1054,6 +1054,11 @@ body.dragging-window iframe, body.dragging-window webview { pointer-events: none
 .theater-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .theater-video { flex: 1; min-height: 0; width: 100%; background: #000; object-fit: contain; }
 iframe.theater-video { border: 0; }
+/* full screen and quiet for a few seconds: no pointer, and the bars step aside until something moves */
+.theater-player.quiet, .theater-player.quiet * { cursor: none !important; }
+.theater-player .theater-bar, .theater-player .theater-nav { transition: opacity .3s; }
+.theater-player.quiet .theater-bar, .theater-player.quiet .theater-nav { opacity: 0; pointer-events: none; }
+.theater-player:fullscreen, .theater-player:-webkit-full-screen { width: 100vw; height: 100vh; }
 .theater-yt-off { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #ddd; padding: 16px; text-align: center; }
 .theater-nav { justify-content: space-between; }
 .theater-nav .btn { display: inline-flex; align-items: center; gap: 4px; max-width: 40%; }
@@ -1252,3 +1257,43 @@ html { touch-action: pan-x pan-y; }
 /* songs kept on the engine (apps/SongMaker.tsx): a verdict that is set shows in the accent colour */
 .kept-song-wrap { padding: 2px 0; border-top: 1px solid var(--line, rgba(127,127,127,.12)); }
 .kept-song .icon-btn.on { color: var(--accent); }
+
+/* Music: the "where should it go?" card (it floats; the music keeps playing) */
+.play-where { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 30; width: min(520px, calc(100% - 24px)); padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel, #1b1626); box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+
+/* side panels can be dragged wider or narrower by their right edge (lib/sideGrip.ts) */
+.side.side-grip { cursor: col-resize; }
+.side.side-grip > * { cursor: auto; }
+body.side-dragging { cursor: col-resize; user-select: none; }
+
+/* the Theatre's Jellyfin shelf */
+.theater-jf { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; flex: 1; min-height: 0; }
+.theater-jf-bar { display: flex; align-items: center; gap: 6px; padding: 4px 12px; flex-wrap: wrap; }
+.theater-jf-path { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; }
+.theater-jf-connect { display: flex; flex-direction: column; gap: 8px; max-width: 420px; padding: 16px 12px; }
+.theater-jf-connect h3 { display: flex; align-items: center; gap: 6px; margin: 0; }
+.theater-jf-opts { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; margin-right: 6px; flex-wrap: wrap; }
+.theater-jf-opts select.input { width: auto; max-width: 170px; padding: 3px 6px; font-size: 12px; }
+.theater-jf-shift { display: inline-flex; align-items: center; gap: 2px; }
+.theater-jf-shift input.input { width: 64px; padding: 3px 6px; font-size: 12px; text-align: center; }
+.theater-stagebox { flex: 1; min-height: 0; position: relative; display: flex; }
+.theater-stagebox .theater-video { flex: 1; }
+.theater-subs { position: absolute; left: 0; right: 0; bottom: 64px; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; padding: 0 5%; }
+.theater-sub { background: rgba(0, 0, 0, .55); color: #fff; font-size: clamp(16px, 2.4vw, 30px); line-height: 1.25; text-align: center; padding: 1px 8px; border-radius: 3px; text-shadow: 0 1px 2px #000; white-space: pre-line; }
+.theater-jf-panel { position: absolute; top: 52px; right: 8px; z-index: 7; width: min(320px, calc(100% - 16px)); display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px; background: rgba(12, 10, 20, .96); border: 1px solid var(--line); }
+.theater-jf-panel input[type="range"] { width: 100%; }
+.theater-jf-scrub { display: flex; align-items: center; gap: 8px; padding: 2px 10px; background: rgba(12, 10, 20, .92); }
+.theater-jf-scrub input[type="range"] { flex: 1; }
+.theater-player.quiet .theater-jf-scrub { opacity: 0; pointer-events: none; }
+.theater-jf-tile { position: relative; display: flex; min-width: 0; }
+.theater-jf-tile > .theater-card { flex: 1; min-width: 0; }
+.theater-jf-more { position: absolute; top: 6px; right: 6px; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; border: 0; background: rgba(12, 10, 20, .72); color: #fff; cursor: pointer; opacity: .85; }
+.theater-jf-more:hover, .theater-jf-more:focus-visible { opacity: 1; background: rgba(12, 10, 20, .95); }
+
+/* Symbol Land Animation Studio fills its window */
+.letters-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}

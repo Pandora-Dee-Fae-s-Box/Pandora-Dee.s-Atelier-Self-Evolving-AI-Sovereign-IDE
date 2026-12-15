@@ -22,6 +22,8 @@ function makeStdio(answers = {}) {
       const key = `${msg.method}:${JSON.stringify(msg.params)}`;
       const res = answers[key];
       if (res instanceof Error) throw res;
+      // like mcpstdio: a JSON-RPC error comes back at the top level of the reply
+      if (res && typeof res === "object" && "error" in res) return { jsonrpc: "2.0", id: msg.id, error: res.error };
       return { jsonrpc: "2.0", id: msg.id, result: res };
     },
   };
