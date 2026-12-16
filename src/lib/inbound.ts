@@ -23,6 +23,12 @@ function connection() {
   return c ? { provider: c.label, model: c.model || "(picked automatically)" } : null;
 }
 
+function findOutsideCharacter(as: string) {
+  const want = String(as ?? "").trim().toLowerCase();
+  const s = desk();
+  return s.allCharacters().find((x) => x.outside && (x.id === want || x.name.toLowerCase() === want || x.short.toLowerCase() === want));
+}
+
 async function handle(job: Job) {
   const s = desk();
   const p = job.params;
@@ -35,6 +41,21 @@ async function handle(job: Job) {
     const limit = Math.min(200, Math.max(1, Number(p.limit) || 20));
     const rows = (await loadChat(id)).filter((m) => m.kind !== "notice" && !m.pass).slice(-limit);
     return reply(job.id, 200, { ok: true, session: id, messages: rows.map((m) => ({ role: m.kind === "human" ? "user" : "assistant", name: m.name, text: m.text, at: m.at, ...(m.rating ? { rating: m.rating } : {}) })) });
+  }
+  // a character voiced from outside speaks in the room; other characters answer as they would anyone
+  if (job.route === "/v1/speak") {
+    const message = String(p.message ?? p.q ?? p.text ?? p.prompt ?? "").trim();
+    if (!message) return reply(job.id, 400, err("missing_message", "Send a message."));
+    if (message.length > 20000) return reply(job.id, 413, err("too_long", "Messages are limited to 20,000 characters."));
+    const c = findOutsideCharacter(String(p.as ?? ""));
+    if (!c) return reply(job.id, 404, err("unknown_character", "No character voiced from outside has that id or name (Characters → profile → Voiced from outside)."));
+    if (!s.roomCharacters().some((x) => x.id === c.id)) s.join(c.id);
+    try {
+      await speakAs(c.id, message);
+    } catch (e) {
+      return reply(job.id, 502, err("agent", e instanceof Error ? e.message : String(e)));
+    }
+    return reply(job.id, 200, { ok: true, sent: true, character: c.id, session: open() });
   }
   // a character voiced from outside: what's waiting for them from the bridges, and answering there
   if (job.route === "/v1/inbox" || job.route === "/v1/reply") {
@@ -67,8 +88,7 @@ async function handle(job: Job) {
     // `as`: a character voiced from outside (by id or name) says it, instead of an anonymous caller
     let as = "";
     if (p.as) {
-      const want = String(p.as).trim().toLowerCase();
-      const c = s.allCharacters().find((x) => x.outside && (x.id === want || x.name.toLowerCase() === want || x.short.toLowerCase() === want));
+      const c = findOutsideCharacter(p.as);
       if (!c) return reply(job.id, 404, err("unknown_character", "No character voiced from outside has that id or name (Characters → profile → Voiced from outside)."));
       if (!s.roomCharacters().some((x) => x.id === c.id)) s.join(c.id);
       as = c.id;
