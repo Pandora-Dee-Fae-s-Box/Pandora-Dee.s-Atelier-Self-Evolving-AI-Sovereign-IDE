@@ -53,6 +53,23 @@ async function handle(job: Job) {
   }
   if (job.route === "/v1/flows") return reply(job.id, 200, { ok: true, flows: [] });
   if (job.route === "/v1/flow") return reply(job.id, 404, err("unknown_flow", "Flows arrive in a later batch of the desktop."));
+  if (job.route === "/v1/speak") {
+    // An outside program (e.g. the Atelier) speaks as a character voiced from outside.
+    // No model is required; the character's words are posted directly and the room answers as it would anyone.
+    const message = String(p.message ?? p.q ?? p.text ?? p.prompt ?? "").trim();
+    if (!message) return reply(job.id, 400, err("missing_message", "Send a message."));
+    if (message.length > 20000) return reply(job.id, 413, err("too_long", "Messages are limited to 20,000 characters."));
+    const want = String(p.as ?? "").trim().toLowerCase();
+    const c = s.allCharacters().find((x) => x.outside && (x.id === want || x.name.toLowerCase() === want || x.short.toLowerCase() === want));
+    if (!c) return reply(job.id, 404, err("unknown_character", "No character voiced from outside has that id or name (Characters → profile → Voiced from outside)."));
+    if (!s.roomCharacters().some((x) => x.id === c.id)) s.join(c.id);
+    try {
+      await speakAs(c.id, message);
+    } catch (e) {
+      return reply(job.id, 502, err("agent", e instanceof Error ? e.message : String(e)));
+    }
+    return reply(job.id, 200, { ok: true, sent: true, character: c.id, session: { id: desk().chatId, title: currentChat().title, messages: desk().messages.length, updated: Date.now() } });
+  }
   if (job.route === "/v1/chat") {
     const message = String(p.message ?? p.q ?? p.text ?? p.prompt ?? "").trim();
     if (!message) return reply(job.id, 400, err("missing_message", "Send a message."));
@@ -109,7 +126,7 @@ export async function applyInbound() {
   let tok = s.env[a.keyName] ?? "";
   if (on && !tok) {
     tok = Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
-    s.set({ env: { ...s.env, [a.keyName]: tok } });
+    s.set({ env: { ...s.env, [a.keyName] tok });
   }
   const res = await fetch("/api/inbound/config", { method: "POST", body: JSON.stringify({ on, port: a.port, lan: a.lan, token: tok }) });
   const status = (await res.json()) as { ok?: boolean; listening?: boolean; error?: string };

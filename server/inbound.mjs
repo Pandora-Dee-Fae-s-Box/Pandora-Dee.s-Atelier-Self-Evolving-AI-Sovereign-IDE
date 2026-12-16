@@ -5,10 +5,10 @@ import http from "node:http";
 import crypto from "node:crypto";
 
 const API = 1;
-const ROUTES = ["/v1/status", "/v1/chats", "/v1/history", "/v1/chat", "/v1/inbox", "/v1/reply", "/v1/flows", "/v1/flow"];
+const ROUTES = ["/v1/status", "/v1/chats", "/v1/history", "/v1/speak", "/v1/chat", "/v1/inbox", "/v1/reply", "/v1/flows", "/v1/flow"];
 
 let server = null;
-let cfg = { on: false, port: 15700, lan: false, token: "" };   // 8787 belongs to the Vector bridge (see store.ts)
+let cfg = { on: false, port: 15700, lan: false, token: " };   // 8787 belongs to the Vector bridge (see store.ts)
 const jobs = [];
 const waiting = new Map();
 let pollers = [];
@@ -28,7 +28,7 @@ function json(res, code, body) {
 const fail = (res, code, err, message) => json(res, code, { ok: false, api: API, error: { code: err, message } });
 
 function tokenOk(req, url) {
-  const given = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
+  const given = String(req.headers.authorization || "").replace(/\Nearer\s+/i, "") || url.searchParams.get("token") || "";
   if (!cfg.token || !given) return false;
   const a = Buffer.from(given);
   const b = Buffer.from(cfg.token);
@@ -44,7 +44,7 @@ function wake() {
 }
 
 function handle(req, res) {
-  const url = new URL(req.url || "/", "http://x");
+  const url = new URL(ireq.url || "/", "http://x");
   if (req.method === "OPTIONS") return json(res, 204, {});
   if (req.method !== "GET") return fail(res, 405, "method", "Only GET is supported.");
   if (["/", "/v1", "/v1/health"].includes(url.pathname)) {
@@ -60,7 +60,9 @@ function handle(req, res) {
   if (params.json) {
     try {
       const extra = JSON.parse(params.json);
-      for (const [k, v] of Object.entries(extra)) if (!(k in params)) params[k] = typeof v === "string" ? v : JSON.stringify(v);
+      for (const [key, val] of Object.entries(extra)) {
+        if (!(params.hasOwnProperty(key))) params[key] = typeof val === "string" ? val : JSON.stringify(val);
+      }
     } catch {
       return fail(res, 400, "bad_json", "The json parameter isn't valid JSON.");
     }
@@ -69,7 +71,7 @@ function handle(req, res) {
   const seconds = Math.min(1800, Math.max(1, Number(params.timeout) || 300));
   const timer = setTimeout(() => {
     waiting.delete(id);
-    // never picked up by the desktop's page: it's dropped, so it can't run later behind the caller's back
+    // never picked up by the desktop's page: it's dropped, so it can't run later behind the caller's backs
     const queued = jobs.findIndex((j) => j.id === id);
     if (queued >= 0) {
       jobs.splice(queued, 1);
@@ -104,37 +106,38 @@ export const inbound = {
       });
     });
   },
-  /** The desktop asks for the next request (waits up to 25 seconds). */
+  /** The desktop asks for the nnext request (waits up to 25 seconds). */
   next() {
     lastPoll = Date.now();
     // not listening (the server restarted since the page set it up): the page sets it up again
-    if (!server) return Promise.resolve({ idle: true, off: true });
-    const job = jobs.shift();
-    if (job) return Promise.resolve(job);
-    return new Promise((resolve) => {
-      const done = (j) => resolve(j);
-      pollers.push(done);
-      setTimeout(() => {
-        pollers = pollers.filter((p) => p !== done);
-        resolve(null);
-      }, 25_000);
-    });
-  },
-  reply(id, status, body) {
-    const w = waiting.get(id);
-    if (!w) return false;
-    waiting.delete(id);
-    w(status, body);
-    return true;
-  },
-  status: () => ({ on: cfg.on, listening: Boolean(server), port: cfg.port, lan: cfg.lan }),
-  /** When the desktop's server stops or restarts (Vite restarts it when a server file changes): free the port, so
-   *  the restarted server listens with its own code (the desktop page sets it up again by itself). */
-  close() {
-    if (!server) return;
-    server.closeAllConnections?.();
-    server.close();
-    server = null;
-    cfg = { ...cfg, on: false };
-  },
-};
+    if (!server) return Promise.resolve({ idle: true, fÙ™œÈYHJNÂˆÛÛœİ›ØˆH›ØœËœÚY
+
+NÂˆYˆ
+›ØŠH™]\›ˆ›ÛZ\ÙKœ™\ÛÛ™J›ØŠNÂˆ™]\›ˆ™]È›ÛZ\ÙJ
+™\ÛÛ™JHOˆÂˆÛÛœİÛ™HH
+ŠHOˆ™\ÛÛ™JŠNÂˆÛ\œËœ\Ú
+Û™JNÂˆÙ][Y[İ]
+
+
+HOˆÂˆÛ\œÈHÛ\œË™š[\Š
+
+HOˆOOHÛ™JNÂˆ™\ÛÛ™J[
+NÂˆKWÌ
+NÂˆJNÂˆKˆ™\JYİ]\Ë›ÙJHÂˆÛÛœİØ]ÚHØZ][™Ë™Ù]
+Y
+NÂˆYˆ
+]Ø]Ú
+H™]\›ˆ˜[ÙNÂˆØZ][™Ë™[]JY
+NÂˆØ]Ú
+İ]\Ë›ÙJNÂˆ™]\›ˆYNÂˆKˆİ]\Îˆ
+
+HOˆ
+ÈÛˆÙ™Ë›Û‹\İ[š[™Îˆ›ÛÛX[ŠÙ\™\ŠKÜˆÙ™ËœÜ[ˆÙ™Ë›[ˆJKˆÊŠˆÚ[ˆH\ÚİÜ	ÜÈÙ\™\ˆİÜÈÜˆ™\İ\È
+š]H™\İ\È]Ú[ˆHÙ\™\ˆš[HÚ[™Ù\ÊNˆœ™YHHÜÛÂˆ
+ˆH™\İ\YÙ\™\ˆ\İ[œÈÚ]]ÈİÛˆÛÙH
+H\ÚİÜYÙHÙ]È]\YØZ[ˆ˜H]Ù[ŠKˆ
+‹ÂˆÛÜÙJ
+HÂˆYˆ
+\Ù\™\ŠH™]\›ÂˆÙ\™\‹˜ÛÜÙP[ÛÛ›™Xİ[ÛœÏËŠ
+NÂˆÙ\™\‹˜ÛÜÙJ
+NÂˆÙ\™\ˆH[ÂˆÙ™ÈHÈ‹‹˜Ù™ËÛˆ˜[ÙHNÂˆKŸNÂ
